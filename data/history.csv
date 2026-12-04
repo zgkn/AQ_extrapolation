@@ -1,10 +1,4 @@
 timestamp,region,pm25_one_hourly,psi_twenty_four_hourly,pm25_twenty_four_hourly,pm25_24h_source
-2026-10-04T16:00:00+08:00,central,79,94,50,api
-2026-10-04T16:00:00+08:00,east,53,81,39,api
-2026-10-04T16:00:00+08:00,national,55.6,81.2,38.8,derived_national_mean
-2026-10-04T16:00:00+08:00,north,56,75,33,api
-2026-10-04T16:00:00+08:00,south,51,72,31,api
-2026-10-04T16:00:00+08:00,west,39,84,41,api
 2026-10-04T17:00:00+08:00,central,90,96,52,api
 2026-10-04T17:00:00+08:00,east,57,82,39,api
 2026-10-04T17:00:00+08:00,national,58.6,82.2,39.6,derived_national_mean
@@ -8789,3 +8783,9 @@ timestamp,region,pm25_one_hourly,psi_twenty_four_hourly,pm25_twenty_four_hourly,
 2026-12-04T16:00:00+08:00,north,4,32,8,api
 2026-12-04T16:00:00+08:00,south,3,31,7,api
 2026-12-04T16:00:00+08:00,west,8,35,8,api
+2026-12-04T17:00:00+08:00,central,11,39,9,api
+2026-12-04T17:00:00+08:00,east,5,30,7,api
+2026-12-04T17:00:00+08:00,national,8.2,33.0,8.0,derived_national_mean
+2026-12-04T17:00:00+08:00,north,5,32,8,api
+2026-12-04T17:00:00+08:00,south,11,31,8,api
+2026-12-04T17:00:00+08:00,west,9,33,8,api
