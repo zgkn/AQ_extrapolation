@@ -2,9 +2,9 @@
 August 1 of the current year) through now, into data/episodes_history.csv.
 
 This is deliberately independent of data/history.csv -- the live dashboard's
-rolling RETENTION_HOURS (60-day) window doesn't reach back far enough for a
-"since August" haze-episode search, and this script has no retention of its
-own: it keeps everything from the start date forward.
+own retention (HISTORY_START in aq_lib.py) is a single fixed anchor that has
+to be moved by hand each year, while this script has no retention of its
+own and keeps everything from its own start date forward regardless.
 
 Reuses fetch_data.py's request/retry/parsing machinery (same API, same
 resilience to connection errors and persistent per-day failures -- a day

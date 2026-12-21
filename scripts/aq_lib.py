@@ -22,17 +22,17 @@ PM25_URL = f"{API_BASE}/pm25"
 PSI_URL = f"{API_BASE}/psi"
 
 HISTORY_PATH = "data/history.csv"
-# Briefly tried a fixed HISTORY_START anchor (Jan 2026 onward, growing
-# indefinitely) instead of a rolling window -- reverted at 60 days: ~7100
-# points/region landed in docs/data.json (up from ~1450), and the live
-# dashboard's render path rebuilt the full SVG path string from the full
-# retained history on every pointermove, which made panning/zooming visibly
-# laggy. Raised back to 180 days (6 months) now that the chart only
-# re-renders the points within the current view window (see windowSlice()
-# in build_dashboard.py) -- render cost scales with the *visible* span, not
-# this one, so this can grow further later without redoing that fix.
-HISTORY_WINDOW_HOURS = 24 * 180  # how much history the chart displays (~6 months)
-RETENTION_HOURS = 24 * 181  # HISTORY_WINDOW_HOURS + a buffer so a missed run can still backfill
+# Fixed start anchor rather than a rolling N-hour window: the live
+# dashboard shows the whole of 2026, growing as the year goes on. Briefly
+# tried this exact thing earlier and reverted it at 60 days of rolling
+# history -- ~7100 points/region landed in docs/data.json (up from ~1450),
+# and the live dashboard's render path rebuilt the full SVG path string
+# from the full retained history on every pointermove, which made
+# panning/zooming visibly laggy. Safe now that the chart only re-renders
+# the points within the current view window (see windowSlice() in
+# build_dashboard.py) -- render cost scales with the *visible* span, not
+# the retained total, so this can keep growing without redoing that fix.
+HISTORY_START = dt.datetime(2026, 1, 1, tzinfo=dt.timezone(dt.timedelta(hours=8)))  # SGT
 GAP_THRESHOLD_HOURS = 2  # if last row is older than this vs. now, treat as a missed run
 
 CSV_FIELDS = [
@@ -160,8 +160,7 @@ def compute_payload(rows: list[dict], region: str):
     pm25_24h_source = [r.get("pm25_24h_source") or None for r in rows]
 
     now = times[-1]
-    window_start = now - dt.timedelta(hours=HISTORY_WINDOW_HOURS)
-    idx = [i for i, t in enumerate(times) if t >= window_start] or list(range(len(times)))
+    idx = [i for i, t in enumerate(times) if t >= HISTORY_START] or list(range(len(times)))
 
     history = [
         {
