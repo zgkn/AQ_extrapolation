@@ -23,13 +23,16 @@ PSI_URL = f"{API_BASE}/psi"
 
 HISTORY_PATH = "data/history.csv"
 # Briefly tried a fixed HISTORY_START anchor (Jan 2026 onward, growing
-# indefinitely) instead of a rolling window -- reverted: ~7100 points/region
-# landed in docs/data.json (up from ~1450), and the live dashboard's
-# pan/drag handler rebuilds the full SVG path string on every pointermove,
-# which made panning/zooming visibly laggy. Back to a rolling window, sized
-# relative to "now" so data/page size stays bounded as time passes.
-HISTORY_WINDOW_HOURS = 24 * 60  # how much history the chart displays (60 days)
-RETENTION_HOURS = 24 * 61  # HISTORY_WINDOW_HOURS + a buffer so a missed run can still backfill
+# indefinitely) instead of a rolling window -- reverted at 60 days: ~7100
+# points/region landed in docs/data.json (up from ~1450), and the live
+# dashboard's render path rebuilt the full SVG path string from the full
+# retained history on every pointermove, which made panning/zooming visibly
+# laggy. Raised back to 180 days (6 months) now that the chart only
+# re-renders the points within the current view window (see windowSlice()
+# in build_dashboard.py) -- render cost scales with the *visible* span, not
+# this one, so this can grow further later without redoing that fix.
+HISTORY_WINDOW_HOURS = 24 * 180  # how much history the chart displays (~6 months)
+RETENTION_HOURS = 24 * 181  # HISTORY_WINDOW_HOURS + a buffer so a missed run can still backfill
 GAP_THRESHOLD_HOURS = 2  # if last row is older than this vs. now, treat as a missed run
 
 CSV_FIELDS = [

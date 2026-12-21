@@ -321,6 +321,14 @@ INDEX_HTML = r"""<!doctype html>
     user-select: none; -webkit-user-select: none;
   }
   svg.chart.dragging { cursor: grabbing; }
+  .nav-strip-wrap { margin-top: 2px; border-top: 1px solid var(--grid); }
+  svg.nav-strip {
+    width: 100%; height: auto; display: block; touch-action: none; cursor: grab;
+    user-select: none; -webkit-user-select: none;
+  }
+  svg.nav-strip.dragging { cursor: grabbing; }
+  .nav-window { fill: var(--ink); opacity: 0.12; stroke: var(--ink); stroke-opacity: 0.45; }
+  .nav-grip { fill: var(--ink); opacity: 0.45; cursor: ew-resize; }
   .axis-label { font-size: 10px; fill: var(--faint); }
   .threshold-label { font-size: 10px; fill: var(--muted); }
   .band-label {
@@ -402,7 +410,7 @@ INDEX_HTML = r"""<!doctype html>
 
   <div id="tab-panel-live">
     <div class="toolbar">
-      <span>Drag to pan &middot; scroll or pinch to zoom &middot; tap a point for readings</span>
+      <span>Drag to pan &middot; scroll or pinch to zoom &middot; tap a point for readings &middot; drag the strip below the chart to scroll through history</span>
       <button id="reset-view" type="button">Reset view</button>
     </div>
 
@@ -413,6 +421,9 @@ INDEX_HTML = r"""<!doctype html>
       <svg class="chart" id="chart-pm25"></svg>
       <div class="panel-title">PSI (24-hr) &mdash; solid = actual, dashed = projected (flat 1-hr PM2.5 held constant)</div>
       <svg class="chart" id="chart-psi"></svg>
+      <div class="nav-strip-wrap">
+        <svg class="nav-strip" id="nav-strip-live"></svg>
+      </div>
     </div>
 
     <div class="chart-card status-card">
@@ -479,7 +490,7 @@ INDEX_HTML = r"""<!doctype html>
     <p class="subtitle" id="subtitle-h15">Loading&hellip;</p>
 
     <div class="toolbar">
-      <span>Drag to pan &middot; scroll or pinch to zoom &middot; tap a point for readings</span>
+      <span>Drag to pan &middot; scroll or pinch to zoom &middot; tap a point for readings &middot; drag the strip below the chart to scroll through history</span>
       <button id="reset-view-h15" type="button">Reset view</button>
     </div>
 
@@ -490,6 +501,9 @@ INDEX_HTML = r"""<!doctype html>
       <svg class="chart" id="chart-pm25-h15"></svg>
       <div class="panel-title">PSI (24-hr)</div>
       <svg class="chart" id="chart-psi-h15"></svg>
+      <div class="nav-strip-wrap">
+        <svg class="nav-strip" id="nav-strip-h15"></svg>
+      </div>
     </div>
 
     <div class="table-section">
@@ -599,12 +613,19 @@ INDEX_HTML = r"""<!doctype html>
   var TAP_MAX_MOVE_PX = 8; // pointerdown->up movement under this counts as a tap, not a drag
   var ONE_DAY_MS = 24 * 3600 * 1000;
   var MAX_MARKER_POINTS = 60; // per line, within the current view -- above this, dots would just be a smear
-  // The live dashboard retains/can show up to HISTORY_WINDOW_HOURS (60
-  // days, see aq_lib.py) of history, but starting zoomed out that far
-  // makes the initial view cluttered and hard to read. Default (and
-  // "Reset view") to the most recent 48h instead -- the full range is
-  // still just a pan/zoom away.
+  // The live dashboard retains/can show up to HISTORY_WINDOW_HOURS (180
+  // days / 6 months, see aq_lib.py) of history, but starting zoomed out
+  // that far makes the initial view cluttered and hard to read. Default
+  // (and "Reset view") to the most recent 48h instead -- the full range is
+  // still just a pan/zoom (or the nav strip below the chart) away.
   var DEFAULT_VIEW_MS = 48 * 3600 * 1000;
+  // Overview/"time scroll" strip below the main chart(s) -- shows the full
+  // retained history as a faint backdrop with the current view window
+  // highlighted. Purely additive to the existing drag-to-pan/wheel-to-zoom
+  // on the main chart; see buildNavStrip().
+  var NAV_H = 36;
+  var NAV_MARGIN = { top: 3, right: MARGIN.right, bottom: 3, left: MARGIN.left };
+  var NAV_GRIP_PX = 10; // tolerance (in the nav strip's own coordinate space) for grabbing a window edge
   var MIN_PX_PER_TICK = 65;
   var STEP_CANDIDATES_MS = [15, 30, 60, 120, 180, 360, 720, 1440, 2880, 4320, 10080, 20160, 43200, 86400]
     .map(function (m) { return m * 60 * 1000; });
@@ -717,7 +738,7 @@ INDEX_HTML = r"""<!doctype html>
   // (narrow mobile screens need fewer ticks or "Sat 12:00"-style labels
   // collide into illegible mush) -- aligned to nice SGT-hour boundaries
   // (not UTC/epoch ones -- otherwise ticks land on odd times). Extends up
-  // to a 60-day step so a fully-zoomed-out live view (up to 60 days of
+  // to a 60-day step so a fully-zoomed-out live view (up to 180 days of
   // history) doesn't pack in far more ticks than maxTicks allows.
   function timeTicks(domain, innerW) {
     var span = domain[1] - domain[0];
@@ -754,6 +775,65 @@ INDEX_HTML = r"""<!doctype html>
       d += cmd + x(p[xField]).toFixed(1) + "," + y(v).toFixed(1) + " ";
       pen = true;
     });
+    return d.trim();
+  }
+
+  // First index i with points[i][xField] >= t (points sorted ascending by
+  // xField) -- O(log n), used to window a long series down to roughly what
+  // the current view shows instead of re-walking/re-stringifying the whole
+  // retained history on every render (pan/zoom/drag redraws at 60fps, and
+  // the live dashboard's history can now span months).
+  function bisectLeft(points, xField, t) {
+    var lo = 0, hi = points.length;
+    while (lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (points[mid][xField] < t) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
+  // The sub-range of a sorted-ascending series covering [loMs, hiMs], plus
+  // one point of padding on each side so a line that starts/ends just
+  // outside the window isn't visibly truncated mid-air at the edge (the
+  // panel's own SVG clip-path still crops it to the plot area). Cheap even
+  // on a large array: two binary searches, one slice.
+  function windowSlice(points, xField, loMs, hiMs) {
+    var from = Math.max(0, bisectLeft(points, xField, loMs) - 1);
+    var to = Math.min(points.length, bisectLeft(points, xField, hiMs) + 1);
+    return points.slice(from, to);
+  }
+
+  // Per-hour max PSI across all of a tab's regions, from their already-
+  // parsed _hist caches -- the nav strip's backdrop sparkline (see
+  // buildNavStrip). A single region's line would under-represent the worst
+  // conditions on days another region spiked instead; max() across regions
+  // keeps the backdrop meaningful regardless of which regions the chart
+  // itself currently shows. Computed once per data load, not per render.
+  function maxAcrossRegions(regions) {
+    var byT = {};
+    Object.keys(regions).forEach(function (region) {
+      regions[region]._hist.forEach(function (h) {
+        if (h.psi === null || h.psi === undefined) return;
+        if (!(h.t in byT) || h.psi > byT[h.t]) byT[h.t] = h.psi;
+      });
+    });
+    return Object.keys(byT).map(function (k) { return { t: Number(k), v: byT[k] }; }).sort(function (a, b) { return a.t - b.t; });
+  }
+
+  // Filled sparkline area under a line, closed down to baselineY -- used by
+  // the nav strip's backdrop (see buildNavStrip) to sketch the shape of the
+  // full retained history behind the highlighted view window.
+  function areaPath(points, x, y, xField, yField, baselineY) {
+    var d = "", started = false, lastX = 0;
+    points.forEach(function (p) {
+      var v = p[yField];
+      if (v === null || v === undefined) return;
+      var px = x(p[xField]).toFixed(1), py = y(v).toFixed(1);
+      d += (started ? "L" : "M" + px + "," + baselineY.toFixed(1) + " L") + px + "," + py + " ";
+      started = true;
+      lastX = px;
+    });
+    if (started) d += "L" + lastX + "," + baselineY.toFixed(1) + " Z";
     return d.trim();
   }
 
@@ -838,6 +918,181 @@ INDEX_HTML = r"""<!doctype html>
     return panel;
   }
 
+  // Overview/"time scroll" strip shown below a tab's main chart(s): the
+  // full retained history as a faint backdrop sparkline, with the current
+  // view window highlighted and draggable -- a second, easier way to
+  // reposition/resize the view alongside (not instead of) the main chart's
+  // own drag-to-pan/wheel-to-zoom. Generic over a tab via `api` so Live and
+  // 2015 Haze (the two tabs with a nav strip) can each supply their own
+  // domain/data without duplicating the drag math:
+  //   fullDomain()       -> [loMs, hiMs] across all retained history
+  //   viewDomain()        -> the tab's currently visible [loMs, hiMs]
+  //   setViewDomain(d)    -> store a new (already-decided) view domain
+  //   clampViewDomain(d)  -> the tab's own span-preserving clamp (shared
+  //                          with its main chart's pan/zoom)
+  //   width()             -> the tab's current chart width (matches the
+  //                          main chart, which the strip sits directly under)
+  //   backdrop()          -> [{t, v}], the sparkline data to draw
+  //   onChange()          -> re-render the tab (main chart(s) + this strip)
+  //                          after a drag updates the view domain
+  function buildNavStrip(id, api) {
+    var svg = document.getElementById(id);
+    if (!svg) return null;
+    var g = svgEl("g");
+    var backdropGroup = svgEl("g");
+    var windowRect = svgEl("rect", { class: "nav-window", rx: 3, ry: 3 });
+    var leftGrip = svgEl("rect", { class: "nav-grip" });
+    var rightGrip = svgEl("rect", { class: "nav-grip" });
+    g.appendChild(backdropGroup);
+    g.appendChild(windowRect);
+    g.appendChild(leftGrip);
+    g.appendChild(rightGrip);
+    svg.appendChild(g);
+
+    var nav = {
+      svg: svg, g: g, backdropGroup: backdropGroup, windowRect: windowRect,
+      leftGrip: leftGrip, rightGrip: rightGrip, api: api,
+      x: null, full: null, innerW: 0, innerH: 0
+    };
+    attachNavInteraction(nav);
+    return nav;
+  }
+
+  function renderNavStrip(nav) {
+    if (!nav) return;
+    var full = nav.api.fullDomain();
+    if (!full) return;
+    var view = nav.api.viewDomain();
+    var W = nav.api.width(), H = NAV_H;
+    var innerW = W - NAV_MARGIN.left - NAV_MARGIN.right;
+    var innerH = H - NAV_MARGIN.top - NAV_MARGIN.bottom;
+
+    nav.svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    nav.svg.setAttribute("width", W);
+    nav.svg.setAttribute("height", H);
+    nav.g.setAttribute("transform", "translate(" + NAV_MARGIN.left + "," + NAV_MARGIN.top + ")");
+
+    var x = scaleLinear(full, [0, innerW]);
+    nav.x = x; nav.full = full; nav.innerW = innerW; nav.innerH = innerH;
+
+    nav.backdropGroup.innerHTML = "";
+    var backdrop = nav.api.backdrop();
+    if (backdrop && backdrop.length) {
+      var vals = backdrop.map(function (p) { return p.v; }).filter(function (v) { return v !== null && v !== undefined; });
+      var maxV = vals.length ? Math.max.apply(null, vals) : 1;
+      var y = scaleLinear([0, maxV || 1], [innerH, 0]);
+      var d = areaPath(backdrop, x, y, "t", "v", innerH);
+      if (d) nav.backdropGroup.appendChild(svgEl("path", { d: d, fill: "var(--grid)", stroke: "none" }));
+    }
+
+    var x0 = x(Math.max(full[0], view[0])), x1 = x(Math.min(full[1], view[1]));
+    nav.windowRect.setAttribute("x", x0);
+    nav.windowRect.setAttribute("y", 0);
+    nav.windowRect.setAttribute("width", Math.max(0, x1 - x0));
+    nav.windowRect.setAttribute("height", innerH);
+
+    var gripW = 3;
+    nav.leftGrip.setAttribute("x", x0 - gripW / 2);
+    nav.leftGrip.setAttribute("y", 0);
+    nav.leftGrip.setAttribute("width", gripW);
+    nav.leftGrip.setAttribute("height", innerH);
+    nav.rightGrip.setAttribute("x", x1 - gripW / 2);
+    nav.rightGrip.setAttribute("y", 0);
+    nav.rightGrip.setAttribute("width", gripW);
+    nav.rightGrip.setAttribute("height", innerH);
+  }
+
+  // Single-pointer drag only (no pinch -- the strip is for repositioning
+  // the window, not a second place to zoom). Dragging the highlighted
+  // window itself moves it; dragging either edge resizes it (clamped to
+  // MIN_SPAN_MS, same floor as the main chart's wheel-zoom); clicking
+  // outside the window re-centers it there and keeps dragging from the
+  // same pointer, so a far-off jump doesn't need a second gesture.
+  function attachNavInteraction(nav) {
+    var svg = nav.svg;
+    var mode = null; // 'move' | 'left' | 'right'
+    var dragStart = null;
+
+    function localX(clientX) {
+      var rect = svg.getBoundingClientRect();
+      var scale = nav.api.width() / rect.width;
+      return (clientX - rect.left) * scale - NAV_MARGIN.left;
+    }
+    function tFromLocalX(lx) {
+      var clamped = Math.max(0, Math.min(nav.innerW, lx));
+      return nav.full[0] + (clamped / nav.innerW) * (nav.full[1] - nav.full[0]);
+    }
+
+    svg.addEventListener("pointerdown", function (evt) {
+      evt.preventDefault();
+      try { svg.setPointerCapture(evt.pointerId); } catch (e) { /* capture is a nice-to-have */ }
+      var lx = localX(evt.clientX);
+      var view = nav.api.viewDomain();
+      var x0 = nav.x(view[0]), x1 = nav.x(view[1]);
+      svg.classList.add("dragging");
+
+      if (Math.abs(lx - x0) <= NAV_GRIP_PX) {
+        mode = "left";
+        dragStart = { otherEdge: view[1] };
+      } else if (Math.abs(lx - x1) <= NAV_GRIP_PX) {
+        mode = "right";
+        dragStart = { otherEdge: view[0] };
+      } else if (lx >= x0 && lx <= x1) {
+        mode = "move";
+        dragStart = { startX: evt.clientX, startDomain: view.slice() };
+      } else {
+        var t = tFromLocalX(lx);
+        var span = view[1] - view[0];
+        var centered = nav.api.clampViewDomain([t - span / 2, t + span / 2]);
+        nav.api.setViewDomain(centered);
+        nav.api.onChange();
+        mode = "move";
+        dragStart = { startX: evt.clientX, startDomain: centered.slice() };
+      }
+    });
+
+    svg.addEventListener("pointermove", function (evt) {
+      if (!mode) return;
+      evt.preventDefault();
+      var full = nav.full;
+      if (mode === "move") {
+        // pxPerMs uses the FULL domain's scale (what innerW actually spans
+        // in the nav strip), not the view's own span -- otherwise the
+        // window drags far slower than the pointer whenever it's zoomed in
+        // tighter than the full history.
+        var scale = nav.api.width() / svg.getBoundingClientRect().width;
+        var pxPerMs = nav.innerW / (full[1] - full[0]);
+        var dxPx = (evt.clientX - dragStart.startX) * scale;
+        var dtMs = dxPx / pxPerMs;
+        nav.api.setViewDomain(nav.api.clampViewDomain([dragStart.startDomain[0] + dtMs, dragStart.startDomain[1] + dtMs]));
+      } else {
+        var t = tFromLocalX(localX(evt.clientX));
+        var lo, hi;
+        if (mode === "left") { lo = t; hi = dragStart.otherEdge; } else { lo = dragStart.otherEdge; hi = t; }
+        if (hi - lo < MIN_SPAN_MS) {
+          if (mode === "left") lo = hi - MIN_SPAN_MS; else hi = lo + MIN_SPAN_MS;
+        }
+        if (lo < full[0]) lo = full[0];
+        if (hi > full[1]) hi = full[1];
+        if (hi - lo < MIN_SPAN_MS) {
+          // Pinned against a boundary with no room left -- hold at MIN_SPAN_MS from it.
+          if (mode === "left") hi = Math.min(full[1], lo + MIN_SPAN_MS); else lo = Math.max(full[0], hi - MIN_SPAN_MS);
+        }
+        nav.api.setViewDomain([lo, hi]);
+      }
+      nav.api.onChange();
+    });
+
+    function endPointer(evt) {
+      try { svg.releasePointerCapture(evt.pointerId); } catch (e) { /* already released */ }
+      mode = null;
+      dragStart = null;
+      svg.classList.remove("dragging");
+    }
+    svg.addEventListener("pointerup", endPointer);
+    svg.addEventListener("pointercancel", endPointer);
+  }
+
   // ---------------------------------------------------------------------
   // Live dashboard tab
   // ---------------------------------------------------------------------
@@ -850,6 +1105,8 @@ INDEX_HTML = r"""<!doctype html>
     panels: [],         // {svg, g, gridGroup, plot, chromeGroup, innerW, innerH, isPsi}
     width: 860,
     pinned: false,      // true once a tap/click has pinned the readings tooltip in place
+    navStrip: null,     // the time-scroll overview strip -- see buildNavStrip()
+    navBackdrop: null,  // [{t, v}] per-hour max-across-regions PSI, for the nav strip's sparkline
   };
 
   function measureWidth() {
@@ -900,6 +1157,7 @@ INDEX_HTML = r"""<!doctype html>
   function renderAll() {
     if (!state.data) return;
     state.panels.forEach(renderPanel);
+    renderNavStrip(state.navStrip);
   }
 
   function renderPanel(panel) {
@@ -978,7 +1236,10 @@ INDEX_HTML = r"""<!doctype html>
     regions.forEach(function (region) {
       var payload = state.data.regions[region];
       var color = colors[region];
-      var hist = payload.history.map(function (h) { return { t: Date.parse(h.t), psi: h.psi, pm25_1h: h.pm25_1h }; });
+      // Windowed to roughly the current view, not the full retained
+      // history -- see windowSlice()'s comment. Render cost now scales
+      // with what's on screen, not with months of accumulated history.
+      var hist = windowSlice(payload._hist, "t", state.viewDomain[0], state.viewDomain[1]);
       var field = panel.isPsi ? "psi" : "pm25_1h";
       var path = svgEl("path", {
         d: linePath(hist, x, y, "t", field), fill: "none", stroke: color,
@@ -996,8 +1257,8 @@ INDEX_HTML = r"""<!doctype html>
         drawMarkers(panel.plot, hist, x, y, "t", field, color, 1);
       }
 
-      if (panel.isPsi && payload.projection.length) {
-        var proj = payload.projection.map(function (p) { return { t: Date.parse(p.t), psi: p.psi }; });
+      if (panel.isPsi && payload._proj.length) {
+        var proj = payload._proj;
         var projPath = svgEl("path", {
           d: linePath(proj, x, y, "t", "psi"), fill: "none", stroke: color,
           "stroke-width": 2, "stroke-dasharray": "6 4", opacity: "0.6", "stroke-linecap": "round"
@@ -1210,16 +1471,22 @@ INDEX_HTML = r"""<!doctype html>
     var regions = Object.keys(state.data.regions);
     regions.forEach(function (region) {
       var payload = state.data.regions[region];
+      // Only scan a window around tMs, not the whole retained history --
+      // same reasoning as windowSlice() in renderPanel(): this runs on
+      // every hover/tap, and history can now span months. Padding is a
+      // generous 48h (still tiny next to months of history) so a gap in
+      // the data around tMs doesn't come up empty.
+      var pad = 48 * 3600 * 1000;
       var nearest = null, bestDiff = Infinity, projected = false;
-      payload.history.forEach(function (h) {
-        var diff = Math.abs(Date.parse(h.t) - tMs);
+      windowSlice(payload._hist, "t", tMs - pad, tMs + pad).forEach(function (h) {
+        var diff = Math.abs(h.t - tMs);
         if (diff < bestDiff) { bestDiff = diff; nearest = h; projected = false; }
       });
       // The dashed projection line has its own points (PSI only, no PM2.5) --
       // without checking these too, tapping anywhere along it just kept
       // showing the nearest *actual* reading, which barely moves.
-      (payload.projection || []).forEach(function (p) {
-        var diff = Math.abs(Date.parse(p.t) - tMs);
+      payload._proj.forEach(function (p) {
+        var diff = Math.abs(p.t - tMs);
         if (diff < bestDiff) { bestDiff = diff; nearest = p; projected = true; }
       });
       if (nearest) rows.push({ region: region, row: nearest, projected: projected });
@@ -1233,8 +1500,8 @@ INDEX_HTML = r"""<!doctype html>
     var timeRow = document.createElement("div");
     timeRow.className = "row";
     var k0 = document.createElement("span"); k0.className = "k"; k0.textContent = "Time";
-    var tMs0 = Date.parse(rows[0].row.t);
-    // Include the date, not just weekday+time -- with up to 60 days of
+    var tMs0 = rows[0].row.t;
+    // Include the date, not just weekday+time -- with up to 180 days of
     // history, "Wed 21:00" alone doesn't say *which* Wednesday.
     var v0 = document.createElement("span"); v0.className = "v"; v0.textContent = fmtAxisDate(tMs0) + " " + fmtSGT(tMs0, { weekday: undefined });
     timeRow.appendChild(k0); timeRow.appendChild(v0);
@@ -1818,6 +2085,8 @@ INDEX_HTML = r"""<!doctype html>
     width: 860,
     pinned: false,
     initialized: false,
+    navStrip: null,
+    navBackdrop: null,
   };
 
   function h15MeasureWidth() {
@@ -1861,6 +2130,7 @@ INDEX_HTML = r"""<!doctype html>
   function h15RenderAll() {
     if (!h15.data) return;
     h15.panels.forEach(h15RenderPanel);
+    renderNavStrip(h15.navStrip);
   }
 
   function h15RenderPanel(panel) {
@@ -1913,7 +2183,7 @@ INDEX_HTML = r"""<!doctype html>
     regions.forEach(function (region) {
       var payload = h15.data.regions[region];
       var color = colors[region];
-      var hist = payload.history.map(function (h) { return { t: Date.parse(h.t), psi: h.psi, pm25_1h: h.pm25_1h }; });
+      var hist = windowSlice(payload._hist, "t", h15.viewDomain[0], h15.viewDomain[1]);
       var field = panel.isPsi ? "psi" : "pm25_1h";
       var path = svgEl("path", {
         d: linePath(hist, x, y, "t", field), fill: "none", stroke: color,
@@ -2093,11 +2363,12 @@ INDEX_HTML = r"""<!doctype html>
 
     var rows = [];
     var regions = Object.keys(h15.data.regions);
+    var pad = 48 * 3600 * 1000;
     regions.forEach(function (region) {
       var payload = h15.data.regions[region];
       var nearest = null, bestDiff = Infinity;
-      payload.history.forEach(function (h) {
-        var diff = Math.abs(Date.parse(h.t) - tMs);
+      windowSlice(payload._hist, "t", tMs - pad, tMs + pad).forEach(function (h) {
+        var diff = Math.abs(h.t - tMs);
         if (diff < bestDiff) { bestDiff = diff; nearest = h; }
       });
       if (nearest) rows.push({ region: region, row: nearest });
@@ -2111,7 +2382,7 @@ INDEX_HTML = r"""<!doctype html>
     var timeRow = document.createElement("div");
     timeRow.className = "row";
     var k0 = document.createElement("span"); k0.className = "k"; k0.textContent = "Time";
-    var tMs0 = Date.parse(rows[0].row.t);
+    var tMs0 = rows[0].row.t;
     var v0 = document.createElement("span"); v0.className = "v"; v0.textContent = fmtDateTime(tMs0);
     timeRow.appendChild(k0); timeRow.appendChild(v0);
     els.tooltip.appendChild(timeRow);
@@ -2167,12 +2438,17 @@ INDEX_HTML = r"""<!doctype html>
         h15.data = data;
         var allT = [];
         Object.keys(data.regions).forEach(function (region) {
-          data.regions[region].history.forEach(function (h) { allT.push(Date.parse(h.t)); });
+          var p = data.regions[region];
+          // Parsed once here, not on every render -- see the identical
+          // comment on the live dashboard's data.json load.
+          p._hist = p.history.map(function (h) { return { t: Date.parse(h.t), psi: h.psi, pm25_1h: h.pm25_1h }; });
+          p._hist.forEach(function (h) { allT.push(h.t); });
         });
         if (!allT.length) throw new Error("no data points in haze2015/data.json");
         h15.fullDomain = [Math.min.apply(null, allT), Math.max.apply(null, allT)];
         h15.viewDomain = h15.fullDomain.slice();
         h15ComputeYDomains();
+        h15.navBackdrop = maxAcrossRegions(data.regions);
 
         els.subtitleH15.textContent = "Historical NEA data, " + fmtAxisDate(h15.fullDomain[0]) + " to " + fmtAxisDate(h15.fullDomain[1]) + " SGT";
 
@@ -2181,6 +2457,15 @@ INDEX_HTML = r"""<!doctype html>
         h15MeasureWidth();
         h15BuildPanel("chart-pm25-h15", false);
         h15BuildPanel("chart-psi-h15", true);
+        h15.navStrip = buildNavStrip("nav-strip-h15", {
+          fullDomain: function () { return h15.fullDomain; },
+          viewDomain: function () { return h15.viewDomain; },
+          setViewDomain: function (d) { h15.viewDomain = d; },
+          clampViewDomain: h15ClampViewDomain,
+          width: function () { return h15.width; },
+          backdrop: function () { return h15.navBackdrop || []; },
+          onChange: h15RenderAll
+        });
         h15RenderAll();
       })
       .catch(function (err) {
@@ -2949,13 +3234,21 @@ INDEX_HTML = r"""<!doctype html>
         var allT = [];
         Object.keys(data.regions).forEach(function (region) {
           var p = data.regions[region];
-          p.history.forEach(function (h) { allT.push(Date.parse(h.t)); });
-          p.projection.forEach(function (pt) { allT.push(Date.parse(pt.t)); });
+          // Parse each timestamp once here rather than on every render --
+          // renderPanel() used to re-run Date.parse() over the full history
+          // on every single pan/zoom/drag frame, which only stayed cheap
+          // because the window was short; with months of history that cost
+          // scales with total retained history, not what's on screen.
+          p._hist = p.history.map(function (h) { return { t: Date.parse(h.t), psi: h.psi, pm25_1h: h.pm25_1h }; });
+          p._proj = p.projection.map(function (pt) { return { t: Date.parse(pt.t), psi: pt.psi }; });
+          p._hist.forEach(function (h) { allT.push(h.t); });
+          p._proj.forEach(function (pt) { allT.push(pt.t); });
         });
         if (!allT.length) throw new Error("no data points in data.json");
         state.fullDomain = [Math.min.apply(null, allT), Math.max.apply(null, allT)];
         state.viewDomain = defaultViewDomain();
         computeYDomains();
+        state.navBackdrop = maxAcrossRegions(data.regions);
 
         var asOfMs = Math.max.apply(null, Object.keys(data.regions).map(function (r) {
           return Date.parse(data.regions[r].as_of);
@@ -2968,6 +3261,15 @@ INDEX_HTML = r"""<!doctype html>
         measureWidth();
         buildPanel("chart-pm25", false);
         buildPanel("chart-psi", true);
+        state.navStrip = buildNavStrip("nav-strip-live", {
+          fullDomain: function () { return state.fullDomain; },
+          viewDomain: function () { return state.viewDomain; },
+          setViewDomain: function (d) { state.viewDomain = d; },
+          clampViewDomain: clampViewDomain,
+          width: function () { return state.width; },
+          backdrop: function () { return state.navBackdrop || []; },
+          onChange: renderAll
+        });
         renderAll();
 
         // Let the What-if Projection tab populate its defaults/first
