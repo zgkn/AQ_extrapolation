@@ -1031,10 +1031,17 @@ INDEX_HTML = r"""<!doctype html>
       var x0 = nav.x(view[0]), x1 = nav.x(view[1]);
       svg.classList.add("dragging");
 
-      if (Math.abs(lx - x0) <= NAV_GRIP_PX) {
+      // Once the view is zoomed in enough that the highlighted window is
+      // narrower than 2*NAV_GRIP_PX on the strip, the two edge-grab zones
+      // would otherwise overlap and cover the whole window, leaving no way
+      // to grab it for a move. Scale the tolerance down so a move-able
+      // sliver always survives in the middle.
+      var gripPx = Math.min(NAV_GRIP_PX, Math.max(1, (x1 - x0) / 3));
+
+      if (Math.abs(lx - x0) <= gripPx) {
         mode = "left";
         dragStart = { otherEdge: view[1] };
-      } else if (Math.abs(lx - x1) <= NAV_GRIP_PX) {
+      } else if (Math.abs(lx - x1) <= gripPx) {
         mode = "right";
         dragStart = { otherEdge: view[0] };
       } else if (lx >= x0 && lx <= x1) {
