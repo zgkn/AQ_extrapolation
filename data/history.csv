@@ -51989,3 +51989,9 @@ timestamp,region,pm25_one_hourly,psi_twenty_four_hourly,pm25_twenty_four_hourly,
 2026-12-28T00:00:00+08:00,north,7,23,5,api
 2026-12-28T00:00:00+08:00,south,15,28,7,api
 2026-12-28T00:00:00+08:00,west,4,22,5,api
+2026-12-28T04:00:00+08:00,central,7,31,7,api
+2026-12-28T04:00:00+08:00,east,7,27,6,api
+2026-12-28T04:00:00+08:00,national,5.6,25.8,6.0,derived_national_mean
+2026-12-28T04:00:00+08:00,north,7,22,5,api
+2026-12-28T04:00:00+08:00,south,4,29,7,api
+2026-12-28T04:00:00+08:00,west,3,20,5,api
